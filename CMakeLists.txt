@@ -109,6 +109,7 @@ bagz_cc_library(
   SOURCES ${bagz_file_system_sources}
   HEADERS ${bagz_file_system_headers}
   DEPS
+    absl::core_headers
     absl::flat_hash_map
     absl::log
     absl::span

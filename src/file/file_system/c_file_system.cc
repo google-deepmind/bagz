@@ -28,6 +28,7 @@
 #include <new>
 #endif
 
+#include "absl/base/attributes.h"
 #include "absl/base/nullability.h"
 #include "absl/cleanup/cleanup.h"
 #include "absl/status/status.h"
@@ -122,12 +123,15 @@ int32_t ToCResult(const absl::Status& status, BagzCError* out_error) noexcept {
   return code;
 }
 
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI
+void ReleaseCError(const BagzCError& error) noexcept {
+  if (error.release != nullptr) {
+    error.release(error.release_ctx);
+  }
+}
+
 absl::Status FromCResult(int32_t code, const BagzCError& error) {
-  absl::Cleanup release_error = [&error] {
-    if (error.release != nullptr) {
-      error.release(error.release_ctx);
-    }
-  };
+  absl::Cleanup release_error = [&error] { ReleaseCError(error); };
   if (code == 0) {
     return absl::OkStatus();
   }
@@ -228,6 +232,13 @@ const BagzCWriteFileVTable kWriteFileVTable = {
     .destroy = &ExportDestroyWriteC,
 };
 
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI
+void InvokeBulkOpenSink(
+    void (*sink)(void*, const BagzCPReadFile*, size_t), void* sink_ctx,
+    const BagzCPReadFile* files, size_t count) {
+  sink(sink_ctx, files, count);
+}
+
 extern "C" {
 
 int32_t ExportOpenPReadC(void* ctx, const char* filename, size_t filename_size,
@@ -302,7 +313,7 @@ int32_t ExportBulkOpenPReadC(
           .vtable = &kPReadFileVTable,
       });
     }
-    sink(sink_ctx, c_files.data(), c_files.size());
+    InvokeBulkOpenSink(sink, sink_ctx, c_files.data(), c_files.size());
     return 0;
   });
 }
@@ -310,6 +321,7 @@ int32_t ExportBulkOpenPReadC(
 }  // extern "C"
 
 template <typename CFile>
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI
 void DestroyIfPossible(const CFile& c_file) noexcept {
   using VTable =
       std::remove_cv_t<std::remove_pointer_t<decltype(c_file.vtable)>>;
@@ -362,15 +374,19 @@ class WrappedCPReadFile final : public PReadFile {
   WrappedCPReadFile(std::shared_ptr<SharedCFileSystem> fs_state,
                     BagzCPReadFile c_file)
       : fs_state_(std::move(fs_state)), c_file_(c_file) {}
-  ~WrappedCPReadFile() override { c_file_.vtable->destroy(c_file_.file); }
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI ~WrappedCPReadFile() override {
+    c_file_.vtable->destroy(c_file_.file);
+  }
 
   WrappedCPReadFile(const WrappedCPReadFile&) = delete;
   WrappedCPReadFile& operator=(const WrappedCPReadFile&) = delete;
 
-  size_t size() const override { return c_file_.vtable->size(c_file_.file); }
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI size_t size() const override {
+    return c_file_.vtable->size(c_file_.file);
+  }
 
-  absl::Status PRead(size_t offset,
-                     absl::Span<char> destination) const override {
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI absl::Status PRead(
+      size_t offset, absl::Span<char> destination) const override {
     char empty_byte = 0;
     char* dst = destination.empty() ? &empty_byte : destination.data();
     BagzCError error{};
@@ -390,11 +406,14 @@ class WrappedCWriteFile final : public WriteFile {
   WrappedCWriteFile(std::shared_ptr<SharedCFileSystem> fs_state,
                     BagzCWriteFile c_file)
       : fs_state_(std::move(fs_state)), c_file_(c_file) {}
-  ~WrappedCWriteFile() override { c_file_.vtable->destroy(c_file_.file); }
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI ~WrappedCWriteFile() override {
+    c_file_.vtable->destroy(c_file_.file);
+  }
 
   WrappedCWriteFile(const WrappedCWriteFile&) = delete;
   WrappedCWriteFile& operator=(const WrappedCWriteFile&) = delete;
 
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI
   absl::Status Write(absl::string_view data) override {
     BagzCError error{};
     int32_t code = c_file_.vtable->write(c_file_.file, NullableData(data),
@@ -402,13 +421,13 @@ class WrappedCWriteFile final : public WriteFile {
     return FromCResult(code, error);
   }
 
-  absl::Status Flush() override {
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI absl::Status Flush() override {
     BagzCError error{};
     int32_t code = c_file_.vtable->flush(c_file_.file, &error);
     return FromCResult(code, error);
   }
 
-  absl::Status Close() override {
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI absl::Status Close() override {
     BagzCError error{};
     int32_t code = c_file_.vtable->close(c_file_.file, &error);
     return FromCResult(code, error);
@@ -497,6 +516,7 @@ class WrappedCFileSystem final : public FileSystem {
   WrappedCFileSystem(const WrappedCFileSystem&) = delete;
   WrappedCFileSystem& operator=(const WrappedCFileSystem&) = delete;
 
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI
   absl::StatusOr<absl_nonnull std::unique_ptr<PReadFile>> OpenPRead(
       absl::string_view filename_without_prefix,
       absl::string_view options) const override {
@@ -518,6 +538,7 @@ class WrappedCFileSystem final : public FileSystem {
     return std::make_unique<WrappedCPReadFile>(state_, c_file);
   }
 
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI
   absl::StatusOr<absl_nonnull std::unique_ptr<WriteFile>> OpenWrite(
       absl::string_view filename_without_prefix, uint64_t offset,
       absl::string_view options) const override {
@@ -539,8 +560,9 @@ class WrappedCFileSystem final : public FileSystem {
     return std::make_unique<WrappedCWriteFile>(state_, c_file);
   }
 
-  absl::Status Delete(absl::string_view filename_without_prefix,
-                      absl::string_view options) const override {
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI absl::Status Delete(
+      absl::string_view filename_without_prefix,
+      absl::string_view options) const override {
     const BagzCFileSystem& c_fs = state_->c_fs;
     BagzCError error{};
     int32_t code =
@@ -550,6 +572,7 @@ class WrappedCFileSystem final : public FileSystem {
     return FromCResult(code, error);
   }
 
+  ABSL_ATTRIBUTE_NO_SANITIZE_CFI
   absl::StatusOr<std::vector<absl_nonnull std::unique_ptr<PReadFile>>>
   BulkOpenPRead(absl::string_view filespec_without_prefix,
                 absl::string_view options) const override {
@@ -613,6 +636,7 @@ BagzCFileSystem ToCFileSystem(
   return c_fs;
 }
 
+ABSL_ATTRIBUTE_NO_SANITIZE_CFI
 void DestroyCFileSystem(BagzCFileSystem* absl_nullable c_file_system) {
   if (c_file_system != nullptr && c_file_system->destroy != nullptr) {
     c_file_system->destroy(c_file_system->ctx);
